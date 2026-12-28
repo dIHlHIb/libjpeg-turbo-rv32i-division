@@ -1,0 +1,348 @@
+--- a/src/jcdctmgr.c
++++ b/src/jcdctmgr.c
+@@ -10,6 +10,9 @@
+  * For conditions of distribution and use, see the accompanying README.ijg
+  * file.
+  *
++ * Modified for RV32I without a multiplier (JPEG_RV32_SOFT_QUANT).
++ * Modifications Copyright (C) 2026, dIHlHIb.
++ *
+  * This file contains the forward-DCT management logic.
+  * This code selects a particular DCT implementation to be used,
+  * and it performs related housekeeping chores including coefficient
+@@ -66,7 +69,22 @@
+ 
+ 
+ #if BITS_IN_JSAMPLE == 8
++
++#if RV32_SOFT_QUANT
++
++/*
++ * Store the divisor itself.  The value 0 is treated as 1, as below.
++ */
++
++LOCAL(int)
++compute_reciprocal(UINT16 divisor, DCTELEM *dtbl)
++{
++  dtbl[0] = divisor ? divisor : 1;
++  return 0;
++}
+ 
++#else
++
+ /*
+  * Find the highest bit in an integer through binary search.
+  */
+@@ -218,6 +236,8 @@
+   else return 1;
+ }
+ 
++#endif /* RV32_SOFT_QUANT */
++
+ #endif
+ 
+ 
+@@ -420,8 +440,34 @@
+   DCTELEM temp;
+   JCOEFPTR output_ptr = coef_block;
+ 
+-#if BITS_IN_JSAMPLE == 8
++#if RV32_SOFT_QUANT
++
++  UDCTELEM qval, mag, quot;
++
++  for (i = 0; i < DCTSIZE2; i++) {
++    temp = workspace[i];
++    qval = (UDCTELEM)divisors[i];
++    mag = temp < 0 ? 0U - (UDCTELEM)temp : (UDCTELEM)temp;
++    mag += qval >> 1;           /* for rounding */
++    if (mag < qval)
++      quot = 0;
++#if RV32_SOFT_QUANT >= 2
++    else if (mag < 8 * qval) {
++      quot = 1;
++      mag -= qval;
++      while (mag >= qval) {
++        quot++;
++        mag -= qval;
++      }
++    }
++#endif
++    else
++      quot = mag / qval;
++    output_ptr[i] = (JCOEF)(temp < 0 ? -(int)quot : (int)quot);
++  }
+ 
++#elif BITS_IN_JSAMPLE == 8
++
+   UDCTELEM recip, corr;
+   int shift;
+   UDCTELEM2 product;
+--- a/src/jdct.h
++++ b/src/jdct.h
+@@ -8,6 +8,9 @@
+  * For conditions of distribution and use, see the accompanying README.ijg
+  * file.
+  *
++ * Modified for RV32I without a multiplier (JPEG_RV32_SOFT_QUANT).
++ * Modifications Copyright (C) 2026, dIHlHIb.
++ *
+  * This include file contains common declarations for the forward and
+  * inverse DCT modules.  These declarations are private to the DCT managers
+  * (jcdctmgr.c, jddctmgr.c) and the individual DCT algorithms.
+@@ -55,6 +58,26 @@
+ 
+ 
+ /*
++ * RV32I cores without a multiplier evaluate the 32x32->64-bit product of the
++ * scalar quantizer in a software routine for every coefficient.  Building
++ * with JPEG_RV32_SOFT_QUANT set to 1 or 2 selects code without that product.
++ *   1 = guarded integer division, as in the 12-bit quantizer
++ *   2 = the same, with subtraction for quotients below 8, and shift/add
++ *       sequences for the constants of the accurate integer forward DCT
++ * Select only for 8-bit scalar RV32 targets without compiler macros
++ * advertising multiplication.  No check of the physical core is made.
++ */
++
++#if defined(JPEG_RV32_SOFT_QUANT) && defined(__riscv) && \
++    __riscv_xlen == 32 && !defined(__riscv_mul) && \
++    !defined(__riscv_zmmul) && !defined(WITH_SIMD) && BITS_IN_JSAMPLE == 8
++#define RV32_SOFT_QUANT  JPEG_RV32_SOFT_QUANT
++#else
++#define RV32_SOFT_QUANT  0
++#endif
++
++
++/*
+  * An inverse DCT routine is given a pointer to the input JBLOCK and a pointer
+  * to an output sample array.  The routine must dequantize the input data as
+  * well as perform the IDCT; for dequantization, it uses the multiplier table
+--- a/src/jfdctint.c
++++ b/src/jfdctint.c
+@@ -8,6 +8,9 @@
+  * For conditions of distribution and use, see the accompanying README.ijg
+  * file.
+  *
++ * Modified for RV32I without a multiplier (JPEG_RV32_SOFT_QUANT).
++ * Modifications Copyright (C) 2026, dIHlHIb.
++ *
+  * This file contains a slower but more accurate integer implementation of the
+  * forward DCT (Discrete Cosine Transform).
+  *
+@@ -136,6 +139,216 @@
+ 
+ 
+ /*
++ * Shift/add sequences for the DCT constants on RV32I without a multiplier.
++ * They are written as instructions so that the compiler neither turns them
++ * back into multiplications nor replaces the doublings by shifts, which are
++ * slower on cores with a serial shifter.  All arithmetic is modulo 2^32.
++ */
++
++#if RV32_SOFT_QUANT >= 2
++
++#define RV_SLL(d, a, n) \
++  unsigned int d; \
++  __asm__ ("slli %0, %1, %2" : "=r" (d) : "r" (a), "i" (n))
++#define RV_ADD(d, a, b) \
++  unsigned int d; \
++  __asm__ ("add %0, %1, %2" : "=r" (d) : "r" (a), "r" (b))
++#define RV_SUB(d, a, b) \
++  unsigned int d; \
++  __asm__ ("sub %0, %1, %2" : "=r" (d) : "r" (a), "r" (b))
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_2446(unsigned int x)
++{
++  RV_SLL(t1, x, 4);  /* 16 */
++  RV_ADD(t2, t1, x);  /* 17 */
++  RV_SLL(t3, t2, 3);  /* 136 */
++  RV_ADD(t4, t3, t2);  /* 153 */
++  RV_SLL(t5, t4, 3);  /* 1224 */
++  RV_SUB(t6, t5, x);  /* 1223 */
++  RV_ADD(t7, t6, t6);  /* 2446 */
++  return t7;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_3196(unsigned int x)
++{
++  RV_ADD(t1, x, x);  /* 2 */
++  RV_ADD(t2, t1, x);  /* 3 */
++  RV_SLL(t3, t2, 4);  /* 48 */
++  RV_SUB(t4, t3, x);  /* 47 */
++  RV_SLL(t5, t4, 4);  /* 752 */
++  RV_ADD(t6, t5, t4);  /* 799 */
++  RV_SLL(t7, t6, 2);  /* 3196 */
++  return t7;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_4433(unsigned int x)
++{
++  RV_SLL(t1, x, 3);  /* 8 */
++  RV_ADD(t2, t1, x);  /* 9 */
++  RV_SLL(t3, t2, 4);  /* 144 */
++  RV_SUB(t4, t3, x);  /* 143 */
++  RV_SLL(t5, t4, 5);  /* 4576 */
++  RV_SUB(t6, t5, t4);  /* 4433 */
++  return t6;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_6270(unsigned int x)
++{
++  RV_ADD(t1, x, x);  /* 2 */
++  RV_ADD(t2, t1, x);  /* 3 */
++  RV_SLL(t3, t2, 5);  /* 96 */
++  RV_SUB(t4, t3, x);  /* 95 */
++  RV_SLL(t5, t4, 5);  /* 3040 */
++  RV_ADD(t6, t5, t4);  /* 3135 */
++  RV_ADD(t7, t6, t6);  /* 6270 */
++  return t7;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_7373(unsigned int x)
++{
++  RV_SLL(t1, x, 4);  /* 16 */
++  RV_SUB(t2, t1, x);  /* 15 */
++  RV_ADD(t3, t2, t2);  /* 30 */
++  RV_SUB(t4, t3, x);  /* 29 */
++  RV_SLL(t5, t4, 8);  /* 7424 */
++  RV_ADD(t6, t1, x);  /* 17 */
++  RV_ADD(t7, t6, t6);  /* 34 */
++  RV_ADD(t8, t7, t6);  /* 51 */
++  RV_SUB(t9, t5, t8);  /* 7373 */
++  return t9;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_9633(unsigned int x)
++{
++  RV_SLL(t1, x, 4);  /* 16 */
++  RV_ADD(t2, x, x);  /* 2 */
++  RV_ADD(t3, t2, x);  /* 3 */
++  RV_ADD(t4, t1, t3);  /* 19 */
++  RV_SLL(t5, t4, 4);  /* 304 */
++  RV_SUB(t6, t5, t3);  /* 301 */
++  RV_SLL(t7, t6, 5);  /* 9632 */
++  RV_ADD(t8, t7, x);  /* 9633 */
++  return t8;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_12299(unsigned int x)
++{
++  RV_SLL(t1, x, 10);  /* 1024 */
++  RV_ADD(t2, t1, x);  /* 1025 */
++  RV_ADD(t3, t2, t2);  /* 2050 */
++  RV_ADD(t4, t3, t2);  /* 3075 */
++  RV_ADD(t5, t4, t4);  /* 6150 */
++  RV_ADD(t6, t5, t5);  /* 12300 */
++  RV_SUB(t7, t6, x);  /* 12299 */
++  return t7;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_15137(unsigned int x)
++{
++  RV_SLL(t1, x, 4);  /* 16 */
++  RV_SUB(t2, t1, x);  /* 15 */
++  RV_SLL(t3, t2, 6);  /* 960 */
++  RV_ADD(t4, x, x);  /* 2 */
++  RV_ADD(t5, t4, x);  /* 3 */
++  RV_SUB(t6, t1, t5);  /* 13 */
++  RV_SUB(t7, t3, t6);  /* 947 */
++  RV_SLL(t8, t7, 4);  /* 15152 */
++  RV_SUB(t9, t8, t2);  /* 15137 */
++  return t9;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_16069(unsigned int x)
++{
++  RV_SLL(t1, x, 8);  /* 256 */
++  RV_ADD(t2, x, x);  /* 2 */
++  RV_ADD(t3, t2, t2);  /* 4 */
++  RV_ADD(t4, t3, x);  /* 5 */
++  RV_SUB(t5, t1, t4);  /* 251 */
++  RV_SLL(t6, t5, 6);  /* 16064 */
++  RV_ADD(t7, t6, t4);  /* 16069 */
++  return t7;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_16819(unsigned int x)
++{
++  RV_SLL(t1, x, 4);  /* 16 */
++  RV_SLL(t2, t1, 10);  /* 16384 */
++  RV_SUB(t3, t1, x);  /* 15 */
++  RV_ADD(t4, t3, t3);  /* 30 */
++  RV_SUB(t5, t4, x);  /* 29 */
++  RV_SLL(t6, t5, 4);  /* 464 */
++  RV_SUB(t7, t6, t5);  /* 435 */
++  RV_ADD(t8, t2, t7);  /* 16819 */
++  return t8;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_20995(unsigned int x)
++{
++  RV_SLL(t1, x, 4);  /* 16 */
++  RV_ADD(t2, x, x);  /* 2 */
++  RV_ADD(t3, t2, x);  /* 3 */
++  RV_ADD(t4, t1, t3);  /* 19 */
++  RV_SLL(t5, t4, 6);  /* 1216 */
++  RV_ADD(t6, t5, t4);  /* 1235 */
++  RV_SLL(t7, t6, 4);  /* 19760 */
++  RV_ADD(t8, t7, t6);  /* 20995 */
++  return t8;
++}
++
++static inline __attribute__((always_inline)) unsigned int
++rv_mul_25172(unsigned int x)
++{
++  RV_ADD(t1, x, x);  /* 2 */
++  RV_ADD(t2, t1, x);  /* 3 */
++  RV_SLL(t3, t2, 4);  /* 48 */
++  RV_ADD(t4, t3, x);  /* 49 */
++  RV_SLL(t5, t4, 4);  /* 784 */
++  RV_ADD(t6, t5, t2);  /* 787 */
++  RV_SLL(t7, t6, 3);  /* 6296 */
++  RV_SUB(t8, t7, t2);  /* 6293 */
++  RV_SLL(t9, t8, 2);  /* 25172 */
++  return t9;
++}
++
++/* The DCT supplies constant arguments so an optimizer can fold the switch. */
++static inline __attribute__((always_inline)) JLONG
++rv_multiply(unsigned int x, int c)
++{
++  switch (c) {
++  case 2446:  return (JLONG)rv_mul_2446(x);
++  case 4433:  return (JLONG)rv_mul_4433(x);
++  case 6270:  return (JLONG)rv_mul_6270(x);
++  case 9633:  return (JLONG)rv_mul_9633(x);
++  case 12299:  return (JLONG)rv_mul_12299(x);
++  case 16819:  return (JLONG)rv_mul_16819(x);
++  case 25172:  return (JLONG)rv_mul_25172(x);
++  case -3196:  return (JLONG)(0U - rv_mul_3196(x));
++  case -7373:  return (JLONG)(0U - rv_mul_7373(x));
++  case -15137:  return (JLONG)(0U - rv_mul_15137(x));
++  case -16069:  return (JLONG)(0U - rv_mul_16069(x));
++  case -20995:  return (JLONG)(0U - rv_mul_20995(x));
++  default:  return (JLONG)(x * (unsigned int)c);
++  }
++}
++
++#undef MULTIPLY
++#define MULTIPLY(var, const)  rv_multiply((unsigned int)(var), (int)(const))
++
++#endif /* RV32_SOFT_QUANT >= 2 */
++
++
++/*
+  * Perform the forward DCT on one block of samples.
+  */
+ 

@@ -1,0 +1,44 @@
+MIT License
+
+Copyright (c) 2026 dIHlHIb
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+----------------------------------------------------------------------
+
+IJG terms for libjpeg-turbo-3.2.2-rv32i.patch and README.ijg
+
+The patch changes src/jcdctmgr.c, src/jdct.h and src/jfdctint.c in
+libjpeg-turbo 3.2.2. It quotes their source as context. The existing
+notices remain in the upstream files. The IJG License in README.ijg
+covers this material and the additions to these files.
+
+Modifications Copyright (C) 2026, dIHlHIb.
+
+The patch marks the three headers, adds a compile-time guard in jdct.h,
+replaces reciprocal setup and scalar quantization when selected in
+jcdctmgr.c, and optionally replaces constant multiplications in jfdctint.c.
+The diff identifies all changes. Keep the upstream notices and README.ijg
+with any source distribution. README.ijg is reproduced with its final
+contact address omitted. The copyright, license and warranty text is
+unchanged.
+
+This software is based in part on the work of the Independent JPEG Group.
+
+No complete library source files, test images or PicoRV32 code are included.

@@ -1,0 +1,12 @@
+$ sh check.sh
+Patch: 12 sequences and the dispatch table match lean/ShiftAdd.lean.
+Lean: Quantizer.lean accepted.
+Lean: ShiftAdd.lean accepted.
+Lean: Check.lean accepted (axioms and examples).
+Quantizer: 1073807360 divisor/magnitude pairs and 5406716 boundary pairs agree.
+All checks passed.
+$ sh bench/check_source.sh libjpeg-turbo-3.2.2
+original 8c21ddb29bb037ba
+mode 1   8c21ddb29bb037ba
+mode 2   8c21ddb29bb037ba
+Source check: 4194304 coefficients agree.
